@@ -2,6 +2,18 @@
 
 All notable changes to `milpa/state-machine` are documented in this file.
 
+## 0.1.0 (2026-12-13)
+
+
+### Features
+
+* scaffold milpa/state-machine zero-ORM capability package ([f623501](https://github.com/getmilpa/state-machine/commit/f623501cb93d046a6b2dbb400d6ccd00d99a10f2))
+
+
+### Miscellaneous Chores
+
+* bootstrap the first release at 0.1.0 ([d67faf5](https://github.com/getmilpa/state-machine/commit/d67faf57c6470e053e520694cab05c699ac24fff))
+
 ## [Unreleased]
 
 ### Added
