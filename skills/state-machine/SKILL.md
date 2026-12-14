@@ -5,7 +5,7 @@ description: Use milpa/state-machine for zero-ORM declarative state transitions,
 
 # Using `milpa/state-machine`
 
-When a domain plugin manages entities that move between states (loans, orders, tickets, shipments, bookings), define the graph **once** in a shared factory or plugin service instead of duplicating `if ($entity->status !== ...)` checks across operations.
+When a plugin manages entities that move between states, define the graph **once** in a shared factory or plugin service instead of repeating state checks across operations.
 
 ## 1. Define the immutable state machine once
 
@@ -13,20 +13,20 @@ When a domain plugin manages entities that move between states (loans, orders, t
 use Milpa\StateMachine\StateMachine;
 
 $machine = StateMachine::define()
-    ->state('available')
-    ->state('lent')
-    ->transition('lend', from: ['available'], to: 'lent', refusalMessage: 'Item is not available to lend.')
-    ->transition('return', from: ['lent'], to: 'available', refusalMessage: 'Item is not currently lent.');
+    ->state('open')
+    ->state('active')
+    ->transition('start', from: ['open'], to: 'active', refusalMessage: 'Item is not open.')
+    ->transition('reset', from: ['active'], to: 'open', refusalMessage: 'Item is not active.');
 ```
 
 ## 2. Extend via OCP without editing prior transitions
 
-`StateMachine` is `readonly` and immutable. Adding a terminal state in an extension never alters existing transitions and automatically hides terminal items from `active()`:
+`StateMachine` is `readonly` and immutable. Adding a terminal state in an extension leaves existing transitions intact and excludes terminal items from `active()`:
 
 ```php
 $extended = $machine
-    ->terminal('retired')
-    ->transition('retire', from: ['available'], to: 'retired', refusalMessage: 'Only available items can be retired.');
+    ->terminal('closed')
+    ->transition('close', from: ['open'], to: 'closed', refusalMessage: 'Only open items can be closed.');
 ```
 
 ## 3. Execute transitions and filtered queries with `StateRunner`
@@ -37,17 +37,17 @@ use Milpa\StateMachine\StateRunner;
 $runner = new StateRunner(
     machine: $extended,
     repository: $this->repository,
-    stateOf: static fn (Tool $t): string => $t->status,
-    withState: static fn (Tool $t, string $next): Tool => $t->withStatus($next),
+    stateOf: static fn (Item $item): string => $item->status,
+    withState: static fn (Item $item, string $next): Item => $item->withStatus($next),
 );
 
 // Mutating operation:
-$result = $runner->apply($id, 'lend');
+$result = $runner->apply($id, 'start');
 if (!$result->ok) {
     return $result->toResponse();
 }
 
 // Listing operations:
-$available = $runner->inState('available'); // never includes lent or retired
-$active = $runner->active();                // automatically excludes all terminal states
+$open = $runner->inState('open');
+$active = $runner->active();
 ```
