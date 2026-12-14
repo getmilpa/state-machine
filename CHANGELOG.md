@@ -2,6 +2,13 @@
 
 All notable changes to `milpa/state-machine` are documented in this file.
 
+## [0.1.2](https://github.com/getmilpa/state-machine/compare/v0.1.1...v0.1.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* neutralize skill and readme examples and export-ignore tests ([#5](https://github.com/getmilpa/state-machine/issues/5)) ([bd67a80](https://github.com/getmilpa/state-machine/commit/bd67a807590d73aa75c26540b42a9bcb4725abfa))
+
 ## [0.1.1](https://github.com/getmilpa/state-machine/compare/v0.1.0...v0.1.1) (2026-12-14)
 
 
