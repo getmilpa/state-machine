@@ -2,6 +2,13 @@
 
 All notable changes to `milpa/state-machine` are documented in this file.
 
+## [0.1.1](https://github.com/getmilpa/state-machine/compare/v0.1.0...v0.1.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* turn capability briefing into a zero-round-trip micro-contract ([#2](https://github.com/getmilpa/state-machine/issues/2)) ([2abd4f2](https://github.com/getmilpa/state-machine/commit/2abd4f265f4b68e7b7f9a2afc220ad9e91bbbb53))
+
 ## 0.1.0 (2026-12-13)
 
 
