@@ -50,27 +50,27 @@ use Milpa\StateMachine\StateMachine;
 use Milpa\StateMachine\StateRunner;
 
 $machine = StateMachine::define()
-    ->state('available')
-    ->state('lent')
-    ->transition('lend', from: ['available'], to: 'lent', refusalMessage: 'Already lent.')
-    ->transition('return', from: ['lent'], to: 'available', refusalMessage: 'Not currently lent.');
+    ->state('open')
+    ->state('active')
+    ->transition('start', from: ['open'], to: 'active', refusalMessage: 'Already active.')
+    ->transition('reset', from: ['active'], to: 'open', refusalMessage: 'Not currently active.');
 
 $runner = new StateRunner(
     machine: $machine,
-    repository: new FileRepository('/var/data/tools.json', Tool::class),
-    stateOf: static fn (Tool $t): string => $t->status,
-    withState: static fn (Tool $t, string $next): Tool => $t->withStatus($next),
+    repository: new FileRepository('/var/data/items.json', Item::class),
+    stateOf: static fn (Item $item): string => $item->status,
+    withState: static fn (Item $item, string $next): Item => $item->withStatus($next),
 );
 
-$result = $runner->apply($id, 'lend');
-// $result->ok === true · $result->toResponse('tool') => ['ok' => true, 'code' => 'applied', ...]
+$result = $runner->apply($id, 'start');
+// $result->ok === true · $result->toResponse('item') => ['ok' => true, 'code' => 'applied', ...]
 
-// A second lend refuses cleanly with TransitionCode::InvalidState — storage is untouched.
-$again = $runner->apply($id, 'lend');
-// $again->toResponse() => ['ok' => false, 'code' => 'invalid_state', 'error' => 'Already lent.', 'from' => 'lent']
+// A second start refuses cleanly with TransitionCode::InvalidState — storage is untouched.
+$again = $runner->apply($id, 'start');
+// $again->toResponse() => ['ok' => false, 'code' => 'invalid_state', 'error' => 'Already active.', 'from' => 'active']
 
-// Filtered listing — lent items never leak into available listings.
-$available = $runner->inState('available');
+// Filtered listing — active items never leak into open listings.
+$open = $runner->inState('open');
 ```
 
 ## Open/Closed extension without editing prior rules
@@ -82,12 +82,12 @@ operations**:
 
 ```php
 $extended = $machine
-    ->terminal('retired')
-    ->transition('retire', from: ['available'], to: 'retired', refusalMessage: 'Cannot retire while lent.');
+    ->terminal('closed')
+    ->transition('close', from: ['open'], to: 'closed', refusalMessage: 'Cannot close while active.');
 
-// $machine->hasState('retired') === false (original graph untouched)
-// $extended->canTransition('retired', 'lend') === false (terminal state refuses all outgoing transitions)
-// $extendedRunner->active() automatically omits retired tools
+// $machine->hasState('closed') === false (original graph untouched)
+// $extended->canTransition('closed', 'start') === false (terminal state refuses all outgoing transitions)
+// $extendedRunner->active() automatically omits closed items
 ```
 
 Invalid graph definitions fail closed at definition time (`StateMachineException`): empty state or
