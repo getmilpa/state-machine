@@ -2,6 +2,13 @@
 
 All notable changes to `milpa/state-machine` are documented in this file.
 
+## [0.1.3](https://github.com/getmilpa/state-machine/compare/v0.1.2...v0.1.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **manifest:** disambiguate capability briefing against overlapping family packages ([#7](https://github.com/getmilpa/state-machine/issues/7)) ([1b72623](https://github.com/getmilpa/state-machine/commit/1b72623e8ee8a45d788694f57718e8ad233f6d2d))
+
 ## [0.1.2](https://github.com/getmilpa/state-machine/compare/v0.1.1...v0.1.2) (2026-12-14)
 
 
