@@ -15,10 +15,16 @@ declare(strict_types=1);
 namespace Milpa\StateMachine;
 
 /**
- * Raised at definition or query time when a state machine graph or state reference is invalid.
+ * Raised for an invalid graph, state reference or attempted entity update.
  */
 final class StateMachineException extends \DomainException
 {
+    /** A state writer or domain mutation violated the evaluated transition before persistence. */
+    public static function invalidUpdate(string $step, string $class, string $state, ?\Throwable $previous = null): self
+    {
+        return new self(\sprintf('%s must return %s in state "%s".', $step, $class, $state), 0, $previous);
+    }
+
     /**
      * Raised when an empty state identifier is supplied.
      */

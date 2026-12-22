@@ -61,6 +61,7 @@ final class StateMachineTest extends TestCase
             'from' => ['draft'],
             'to' => 'paid',
             'guarded' => false,
+            'dynamic' => false,
         ], $described['transitions'][0]);
     }
 

@@ -25,4 +25,5 @@ enum TransitionCode: string
     case TerminalState = 'terminal_state';
     case InvalidState = 'invalid_state';
     case GuardRefused = 'guard_refused';
+    case InvalidTarget = 'invalid_target';
 }
