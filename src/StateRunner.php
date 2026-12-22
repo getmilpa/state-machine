@@ -23,7 +23,7 @@ use Milpa\Data\RepositoryInterface;
  * Persisting transition runner and state-aware filtered query helper bound to one
  * {@see StateMachine} and one {@see RepositoryInterface}.
  *
- * Runs transitions atomically without modifying storage on refusal, emits an optional post-save
+ * Saves the new state and domain changes together, emits an optional post-save
  * {@see TransitionEvent}, and provides filtered listing helpers (`inState`, `excludingStates`,
  * `active`, `groupedByState`) and natural-key lookup (`findUnique`, `exists`, `applyByKey`).
  *
@@ -31,28 +31,22 @@ use Milpa\Data\RepositoryInterface;
  */
 final readonly class StateRunner
 {
-    /**
-     * @var Closure(T): (string|BackedEnum)
-     */
+    /** @var Closure(T): (string|BackedEnum) */
     private Closure $stateOf;
 
-    /**
-     * @var Closure(T, string): T
-     */
+    /** @var Closure(T, string, array<string, mixed>): T */
     private Closure $withState;
 
-    /**
-     * @var null|Closure(TransitionEvent<T>): void
-     */
+    /** @var null|Closure(TransitionEvent<T>): void */
     private ?Closure $onTransition;
 
     /**
      * Binds a state machine to a typed repository and state accessors.
      *
-     * @param RepositoryInterface<T>                  $repository
-     * @param callable(T): (string|BackedEnum)        $stateOf
-     * @param callable(T, string): T                  $withState
-     * @param null|callable(TransitionEvent<T>): void $onTransition
+     * @param RepositoryInterface<T>                                                  $repository
+     * @param callable(T): (string|BackedEnum)                                        $stateOf
+     * @param (callable(T, string): T)|(callable(T, string, array<string, mixed>): T) $withState
+     * @param null|callable(TransitionEvent<T>): void                                 $onTransition
      */
     public function __construct(
         private StateMachine $machine,
@@ -62,7 +56,11 @@ final readonly class StateRunner
         ?callable $onTransition = null,
     ) {
         $this->stateOf = Closure::fromCallable($stateOf);
-        $this->withState = Closure::fromCallable($withState);
+        $writer = Closure::fromCallable($withState);
+        $signature = new \ReflectionFunction($writer);
+        $this->withState = $signature->isVariadic() || $signature->getNumberOfParameters() >= 3
+            ? $writer
+            : static fn ($entity, string $next, array $_context) => $writer($entity, $next);
         $this->onTransition = $onTransition === null ? null : Closure::fromCallable($onTransition);
     }
 
@@ -78,25 +76,32 @@ final readonly class StateRunner
      * Loads the entity under `$id`, validates `$transition`, persists the immutable state update,
      * and returns a typed {@see TransitionResult}.
      *
-     * @param array<string, mixed> $context
+     * @param array<string, mixed>                              $context
+     * @param null|callable(T, string, array<string, mixed>): T $mutate
      *
      * @return TransitionResult<T>
      */
-    public function apply(int|string $id, string $transition, array $context = []): TransitionResult
-    {
+    public function apply(
+        int|string $id,
+        string $transition,
+        array $context = [],
+        ?callable $mutate = null,
+    ): TransitionResult {
         return $this->applyToEntity(
             $this->repository->find($id),
             $transition,
             $context,
             \sprintf('Entity "%s" was not found.', (string) $id),
+            $mutate,
         );
     }
 
     /**
      * Finds one entity by natural-key predicate, validates `$transition`, and persists the update.
      *
-     * @param callable(T): bool    $predicate
-     * @param array<string, mixed> $context
+     * @param callable(T): bool                                 $predicate
+     * @param array<string, mixed>                              $context
+     * @param null|callable(T, string, array<string, mixed>): T $mutate
      *
      * @return TransitionResult<T>
      */
@@ -105,8 +110,9 @@ final readonly class StateRunner
         string $transition,
         array $context = [],
         string $notFoundMessage = 'Entity was not found.',
+        ?callable $mutate = null,
     ): TransitionResult {
-        return $this->applyToEntity($this->findUnique($predicate), $transition, $context, $notFoundMessage);
+        return $this->applyToEntity($this->findUnique($predicate), $transition, $context, $notFoundMessage, $mutate);
     }
 
     /**
@@ -156,12 +162,7 @@ final readonly class StateRunner
      */
     private function stateSet(array $states): array
     {
-        $set = [];
-        foreach ($states as $state) {
-            $set[$this->machine->assertDeclaredState($state)] = true;
-        }
-
-        return $set;
+        return array_fill_keys(array_map($this->machine->assertDeclaredState(...), $states), true);
     }
 
     /**
@@ -171,14 +172,10 @@ final readonly class StateRunner
      */
     private function filterByState(callable $include): array
     {
-        $result = [];
-        foreach ($this->repository->all() as $entity) {
-            if ($include(StateMachine::normalizeState(($this->stateOf)($entity)))) {
-                $result[] = $entity;
-            }
-        }
-
-        return $result;
+        return array_values(array_filter(
+            $this->repository->all(),
+            fn ($entity): bool => $include(StateMachine::normalizeState(($this->stateOf)($entity))),
+        ));
     }
 
     /**
@@ -233,8 +230,9 @@ final readonly class StateRunner
     }
 
     /**
-     * @param T|null               $entity
-     * @param array<string, mixed> $context
+     * @param T|null                                            $entity
+     * @param array<string, mixed>                              $context
+     * @param null|callable(T, string, array<string, mixed>): T $mutate
      *
      * @return TransitionResult<T>
      */
@@ -243,6 +241,7 @@ final readonly class StateRunner
         string $transition,
         array $context,
         string $notFoundMessage,
+        ?callable $mutate,
     ): TransitionResult {
         if ($entity === null) {
             /** @var TransitionResult<T> $missing */
@@ -257,26 +256,44 @@ final readonly class StateRunner
             return $evaluation;
         }
 
-        $updated = ($this->withState)($entity, $evaluation->to);
+        $to = $evaluation->to;
+        $updated = ($this->withState)($entity, $to, $context);
+        $this->assertUpdate($entity, $updated, $to, 'withState');
+        if ($mutate !== null) {
+            $updated = $mutate($updated, $to, $context);
+            $this->assertUpdate($entity, $updated, $to, 'mutate');
+        }
+
         $savedId = $this->repository->save($updated);
         $persisted = $this->repository->find($savedId) ?? $updated;
 
-        if ($this->onTransition !== null) {
-            ($this->onTransition)(new TransitionEvent(
-                entityId: $savedId,
-                transition: $transition,
-                from: $evaluation->from,
-                to: $evaluation->to,
-                entity: $persisted,
-                context: $context,
-            ));
-        }
-
-        return TransitionResult::applied(
-            entity: $persisted,
+        $this->onTransition?->__invoke(new TransitionEvent(
+            entityId: $savedId,
             transition: $transition,
             from: $evaluation->from,
-            to: $evaluation->to,
-        );
+            to: $to,
+            entity: $persisted,
+            context: $context,
+        ));
+
+        return TransitionResult::applied($persisted, $transition, $evaluation->from, $to);
+    }
+
+    /** @param T $original */
+    private function assertUpdate(EntityInterface $original, mixed $updated, string $to, string $step): void
+    {
+        if (!$updated instanceof EntityInterface || $updated::class !== $original::class) {
+            throw StateMachineException::invalidUpdate($step, $original::class, $to);
+        }
+
+        /** @var T $updated */
+        try {
+            $state = StateMachine::normalizeState(($this->stateOf)($updated));
+        } catch (StateMachineException | \TypeError | \ValueError $error) {
+            throw StateMachineException::invalidUpdate($step, $original::class, $to, $error);
+        }
+        if ($state !== $to) {
+            throw StateMachineException::invalidUpdate($step, $original::class, $to);
+        }
     }
 }

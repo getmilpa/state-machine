@@ -24,6 +24,8 @@ use Milpa\Data\EntityInterface;
  *
  * Every mutation method returns a fresh instance without altering the base graph, so extending a
  * domain workflow with a new state or transition never modifies prior rules.
+ *
+ * @phpstan-import-type Description from TransitionDefinition
  */
 final readonly class StateMachine
 {
@@ -81,17 +83,21 @@ final readonly class StateMachine
 
     /**
      * Returns a new state machine with a named transition added from one or more declared active
-     * origin states to a declared destination state.
+     * origin states. Strings and backed enums always name fixed states. Only a resolver can
+     * restrict its possible destinations to a non-empty list of declared states.
      *
-     * @param list<string|BackedEnum>                                                  $from
-     * @param null|callable(EntityInterface|null, array<string, mixed>): (string|null) $guard
+     * @param list<string|BackedEnum>                                                                            $from
+     * @param string|BackedEnum|(callable(EntityInterface|null, array<string, mixed>): (string|BackedEnum|null)) $to
+     * @param null|callable(EntityInterface|null, array<string, mixed>): (string|null)                           $guard
+     * @param list<string|BackedEnum>|null                                                                       $allowedTargets
      */
     public function transition(
         string $name,
         array $from,
-        string|BackedEnum $to,
+        string|BackedEnum|callable $to,
         ?callable $guard = null,
         ?string $refusalMessage = null,
+        ?array $allowedTargets = null,
     ): self {
         $name = trim($name);
         if ($name === '') {
@@ -104,28 +110,48 @@ final readonly class StateMachine
             throw StateMachineException::emptyOrigins($name);
         }
 
-        $normalizedFrom = [];
-        foreach ($from as $origin) {
-            $originKey = $this->assertDeclaredState($origin);
-            if ($this->states[$originKey] === true) {
-                throw StateMachineException::outgoingFromTerminal($name, $originKey);
-            }
-            if (!\in_array($originKey, $normalizedFrom, true)) {
-                $normalizedFrom[] = $originKey;
-            }
-        }
-
-        $toKey = $this->assertDeclaredState($to);
+        // A state named "trim" or an invokable enum is still a fixed destination.
+        $fixed = \is_string($to) || $to instanceof BackedEnum;
         $transitions = $this->transitions;
         $transitions[$name] = new TransitionDefinition(
             name: $name,
-            from: $normalizedFrom,
-            to: $toKey,
+            from: $this->declaredStates($from, originOf: $name),
+            to: $fixed ? $this->assertDeclaredState($to) : null,
             guard: $guard === null ? null : Closure::fromCallable($guard),
             refusalMessage: $refusalMessage,
+            toResolver: $fixed ? null : Closure::fromCallable($to),
+            allowedTargets: $allowedTargets === null ? null : $this->declaredStates($allowedTargets),
         );
 
         return new self($this->states, $transitions);
+    }
+
+    /**
+     * Preserve declaration order. Only origins must be non-terminal, and only the new
+     * allowedTargets parameter requires list keys, for compatibility with older graphs.
+     *
+     * @param array<array-key, mixed> $states
+     *
+     * @return list<string>
+     */
+    private function declaredStates(array $states, ?string $originOf = null): array
+    {
+        if ($originOf === null && ($states === [] || !array_is_list($states))) {
+            throw new StateMachineException('allowedTargets must be a non-empty list of states.');
+        }
+        $keys = [];
+        foreach ($states as $state) {
+            if (!\is_string($state) && !$state instanceof BackedEnum) {
+                throw new StateMachineException('Each state must be a string or backed enum.');
+            }
+            $key = $this->assertDeclaredState($state);
+            if ($originOf !== null && $this->states[$key]) {
+                throw StateMachineException::outgoingFromTerminal($originOf, $key);
+            }
+            $keys[] = $key;
+        }
+
+        return array_values(array_unique($keys));
     }
 
     /**
@@ -284,7 +310,14 @@ final readonly class StateMachine
             return TransitionResult::refused(TransitionCode::GuardRefused, $transition, $reason, $from, $entity);
         }
 
-        return TransitionResult::applied($entity, $transition, $from, $definition->to);
+        $to = $definition->resolveTarget($entity, $context);
+        if ($to === null || !isset($this->states[$to])) {
+            $error = $definition->refusalMessage ?? \sprintf('Transition "%s" has no valid destination.', $transition);
+
+            return TransitionResult::refused(TransitionCode::InvalidTarget, $transition, $error, $from, $entity);
+        }
+
+        return TransitionResult::applied($entity, $transition, $from, $to);
     }
 
     /**
@@ -321,7 +354,7 @@ final readonly class StateMachine
      *     states: list<string>,
      *     active: list<string>,
      *     terminal: list<string>,
-     *     transitions: list<array{name: string, from: list<string>, to: string, guarded: bool}>
+     *     transitions: list<Description>
      * }
      */
     public function describe(): array

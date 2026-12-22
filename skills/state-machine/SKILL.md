@@ -51,3 +51,16 @@ if (!$result->ok) {
 $open = $runner->inState('open');
 $active = $runner->active();
 ```
+
+## 4. Persist domain changes with the transition
+
+Keep the two-argument writer or use `withState($entity, $next, $context)` for shared updates.
+For one call, pass `mutate: fn ($updated, $next, $context) => $updated->withScore($context['score'])`
+to `apply()` or `applyByKey()`. Return the same class in state `$next` from both callbacks. The runner
+checks each result before its single `save()` and raises `StateMachineException` on a mismatch.
+
+For `pause`, store the old state in `pausedFrom` in that writer. Declare `resume` from `paused` with
+`to: fn ($entity, $context) => $entity?->pausedFrom` and `allowedTargets: ['draft', 'review']`.
+Declare every target first. Only resolvers accept this optional non-empty list. A null, malformed,
+undeclared or disallowed result returns `invalid_target` without saving. Keep the resolver pure
+because `canTransition()` calls it after the guard too.

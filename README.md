@@ -94,18 +94,73 @@ Invalid graph definitions fail closed at definition time (`StateMachineException
 transition names, duplicate transition names, undeclared states, or outgoing transitions leaving a
 terminal state are refused before any runtime call executes.
 
+## Pause and resume with one save
+
+A two-argument `withState($entity, $next)` still receives exactly two arguments. A writer with a
+third parameter or a variadic tail also receives `$context`. Both `apply()` and `applyByKey()` accept
+a trailing `$mutate` callback for changes specific to one call. It receives the updated entity, the
+resolved state and the same context. In this example `Story` is an immutable entity and `$stories`
+is its repository.
+
+```php
+use Milpa\Data\EntityInterface;
+use Milpa\StateMachine\StateMachine;
+use Milpa\StateMachine\StateRunner;
+
+$workflow = StateMachine::define()->state('draft')->state('review')->state('paused')
+    ->transition('pause', ['draft', 'review'], 'paused')
+    ->transition(
+        'resume',
+        ['paused'],
+        to: static fn (?EntityInterface $s, array $context) => $s instanceof Story ? $s->pausedFrom : null,
+        allowedTargets: ['draft', 'review'],
+    );
+
+$runner = new StateRunner(
+    $workflow,
+    $stories,
+    static fn (Story $s) => $s->status,
+    static fn (Story $s, string $next, array $context) => $next === 'paused'
+        ? new Story($s->id, $next, $s->status, $context['reason'], $s->score)
+        : new Story($s->id, $next, score: $s->score),
+);
+
+$pause = $runner->apply(
+    $id,
+    'pause',
+    ['reason' => 'Check sources', 'score' => 93],
+    mutate: static fn (Story $s, string $next, array $context) =>
+        new Story($s->id, $next, $s->pausedFrom, $s->pauseReason, $context['score']),
+);
+if ($pause->ok) {
+    $resume = $runner->applyByKey(static fn (Story $s) => $s->id === $id, 'resume');
+}
+```
+
+Each writer must return the original entity class in the normalized destination state. The runner
+checks each result before continuing and throws `StateMachineException` on mismatch. Return a new
+value with the original ID and keep callbacks free of writes. The runner calls `save()` once on
+success and never on refusal. Concurrent read-compute-write cycles still need external coordination.
+
+The resolver runs only after the origin and guard pass, including during `canTransition()`. It
+receives a nullable entity and the context. Return a declared string or backed enum. An optional
+`allowedTargets` list must be non-empty and contain only declared states. Fixed destinations
+(including callable strings) reject any such list. `describe()` keeps a fixed `to` string and sets
+`dynamic` to false. A resolver has `to: null`, `dynamic: true` and any declared `allowedTargets`.
+
 ## Typed outcomes and state-aware queries
 
 ### Transition outcomes (`TransitionCode`)
 
 | Code | Meaning | Storage mutated? |
 |---|---|---|
-| `applied` | Valid transition persisted via `RepositoryInterface::save()` | Yes |
+| `applied` | Valid destination, saved once by the runner | Only through the runner |
 | `not_found` | No entity exists for the given id or natural-key predicate | No |
 | `unknown_transition` | Transition name is not declared on this `StateMachine` | No |
 | `terminal_state` | Entity is already in a `terminal()` state | No |
 | `invalid_state` | Current state is not in the transition's declared `from` list | No |
 | `guard_refused` | The transition's guard callable returned a refusal reason | No |
+| `invalid_target` | A resolver returned null, an invalid type, a blank, undeclared or disallowed state | No |
 
 ### Query and lookup helpers (`StateRunner`)
 
@@ -116,7 +171,7 @@ terminal state are refused before any runtime call executes.
 | `active()` | Stored entities in any non-terminal state (OCP-safe when new terminal states are added) |
 | `groupedByState(bool $includeTerminal = false)` | Entities grouped by declared state key in insertion order |
 | `findUnique(callable $predicate)` / `exists(callable $predicate)` | Natural-key lookup and uniqueness checks without hand-rolled loops |
-| `applyByKey(callable $predicate, string $transition)` | Natural-key lookup + atomic transition in one call |
+| `applyByKey(callable $predicate, string $transition)` | Natural-key lookup and transition with one save |
 
 An optional `onTransition` callback receives an immutable `TransitionEvent` **only after
 persistence succeeds**, providing a clean audit or event-dispatch seam without coupling this
@@ -127,7 +182,7 @@ package to any event bus.
 | Layer | Package | Owns |
 |---|---|---|
 | Persistence | [`milpa/data`](https://packagist.org/packages/milpa/data) | `EntityInterface` and `RepositoryInterface` (`File`, `Sqlite`, `Mysql`, `InMemory`) — equality-only storage, zero ORM. |
-| **Zero-ORM state machine** | **`milpa/state-machine`** (this package) | Immutable declarative graphs, terminal states, guards, OCP extensions, atomic `StateRunner`, and state-aware filtered queries over `milpa/data`. |
+| **Zero-ORM state machine** | **`milpa/state-machine`** (this package) | Immutable declarative graphs, terminal states, guards, OCP extensions, single-save `StateRunner`, and state-aware filtered queries over `milpa/data`. |
 | ORM data-driven workflow | `milpa/workflow` | Doctrine ORM-backed database tables for dynamically configured enterprise approval workflows. |
 | Your app | your plugins / operations | Domain entities, state machine declaration, and governed operations calling `StateRunner`. |
 
