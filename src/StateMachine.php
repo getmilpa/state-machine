@@ -106,10 +106,7 @@ final readonly class StateMachine
 
         $normalizedFrom = [];
         foreach ($from as $origin) {
-            $originKey = self::normalizeState($origin);
-            if (!\array_key_exists($originKey, $this->states)) {
-                throw StateMachineException::undeclaredState($originKey);
-            }
+            $originKey = $this->assertDeclaredState($origin);
             if ($this->states[$originKey] === true) {
                 throw StateMachineException::outgoingFromTerminal($name, $originKey);
             }
@@ -118,11 +115,7 @@ final readonly class StateMachine
             }
         }
 
-        $toKey = self::normalizeState($to);
-        if (!\array_key_exists($toKey, $this->states)) {
-            throw StateMachineException::undeclaredState($toKey);
-        }
-
+        $toKey = $this->assertDeclaredState($to);
         $transitions = $this->transitions;
         $transitions[$name] = new TransitionDefinition(
             name: $name,
@@ -262,66 +255,36 @@ final readonly class StateMachine
         array $context = [],
     ): TransitionResult {
         $from = self::normalizeState($currentState);
-        $definition = $this->transitions[$transition] ?? null;
-
+        $definition = $this->transitionDefinition($transition);
         if ($definition === null) {
-            return TransitionResult::refused(
-                code: TransitionCode::UnknownTransition,
-                transition: $transition,
-                error: \sprintf('Transition "%s" is not defined on this state machine.', $transition),
-                from: $from,
-                entity: $entity,
-            );
+            $error = \sprintf('Transition "%s" is not defined on this state machine.', $transition);
+
+            return TransitionResult::refused(TransitionCode::UnknownTransition, $transition, $error, $from, $entity);
         }
 
-        if (($this->states[$from] ?? false) === true) {
-            return TransitionResult::refused(
-                code: TransitionCode::TerminalState,
-                transition: $transition,
-                error: $definition->refusalMessage ?? \sprintf(
-                    'Cannot apply "%s" from terminal state "%s".',
-                    $transition,
-                    $from,
-                ),
-                from: $from,
-                entity: $entity,
-            );
+        if ($this->states[$from] ?? false) {
+            $error = $definition->refusalMessage ?? \sprintf('Cannot apply "%s" from terminal state "%s".', $transition, $from);
+
+            return TransitionResult::refused(TransitionCode::TerminalState, $transition, $error, $from, $entity);
         }
 
         if (!\in_array($from, $definition->from, true)) {
-            return TransitionResult::refused(
-                code: TransitionCode::InvalidState,
-                transition: $transition,
-                error: $definition->refusalMessage ?? \sprintf(
-                    'Cannot apply "%s" from state "%s" (allowed: %s).',
-                    $transition,
-                    $from,
-                    implode(', ', $definition->from),
-                ),
-                from: $from,
-                entity: $entity,
+            $error = $definition->refusalMessage ?? \sprintf(
+                'Cannot apply "%s" from state "%s" (allowed: %s).',
+                $transition,
+                $from,
+                implode(', ', $definition->from),
             );
+
+            return TransitionResult::refused(TransitionCode::InvalidState, $transition, $error, $from, $entity);
         }
 
-        if ($definition->guard !== null) {
-            $reason = ($definition->guard)($entity, $context);
-            if ($reason !== null && trim($reason) !== '') {
-                return TransitionResult::refused(
-                    code: TransitionCode::GuardRefused,
-                    transition: $transition,
-                    error: $reason,
-                    from: $from,
-                    entity: $entity,
-                );
-            }
+        $reason = $definition->guard?->__invoke($entity, $context);
+        if ($reason !== null && trim($reason) !== '') {
+            return TransitionResult::refused(TransitionCode::GuardRefused, $transition, $reason, $from, $entity);
         }
 
-        return TransitionResult::applied(
-            entity: $entity,
-            transition: $transition,
-            from: $from,
-            to: $definition->to,
-        );
+        return TransitionResult::applied($entity, $transition, $from, $definition->to);
     }
 
     /**

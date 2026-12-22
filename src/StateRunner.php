@@ -84,19 +84,12 @@ final readonly class StateRunner
      */
     public function apply(int|string $id, string $transition, array $context = []): TransitionResult
     {
-        $entity = $this->repository->find($id);
-        if ($entity === null) {
-            /** @var TransitionResult<T> $missing */
-            $missing = TransitionResult::refused(
-                code: TransitionCode::NotFound,
-                transition: $transition,
-                error: \sprintf('Entity "%s" was not found.', (string) $id),
-            );
-
-            return $missing;
-        }
-
-        return $this->applyToEntity($entity, $transition, $context);
+        return $this->applyToEntity(
+            $this->repository->find($id),
+            $transition,
+            $context,
+            \sprintf('Entity "%s" was not found.', (string) $id),
+        );
     }
 
     /**
@@ -113,19 +106,7 @@ final readonly class StateRunner
         array $context = [],
         string $notFoundMessage = 'Entity was not found.',
     ): TransitionResult {
-        $entity = $this->findUnique($predicate);
-        if ($entity === null) {
-            /** @var TransitionResult<T> $missing */
-            $missing = TransitionResult::refused(
-                code: TransitionCode::NotFound,
-                transition: $transition,
-                error: $notFoundMessage,
-            );
-
-            return $missing;
-        }
-
-        return $this->applyToEntity($entity, $transition, $context);
+        return $this->applyToEntity($this->findUnique($predicate), $transition, $context, $notFoundMessage);
     }
 
     /**
@@ -135,23 +116,12 @@ final readonly class StateRunner
      */
     public function inState(string|BackedEnum ...$states): array
     {
-        $wanted = [];
-        foreach ($states as $state) {
-            $wanted[$this->machine->assertDeclaredState($state)] = true;
-        }
-        if ($wanted === []) {
+        if ($states === []) {
             return [];
         }
+        $wanted = $this->stateSet($states);
 
-        $result = [];
-        foreach ($this->repository->all() as $entity) {
-            $current = StateMachine::normalizeState(($this->stateOf)($entity));
-            if (isset($wanted[$current])) {
-                $result[] = $entity;
-            }
-        }
-
-        return $result;
+        return $this->filterByState(static fn (string $state): bool => isset($wanted[$state]));
     }
 
     /**
@@ -161,20 +131,9 @@ final readonly class StateRunner
      */
     public function excludingStates(string|BackedEnum ...$states): array
     {
-        $excluded = [];
-        foreach ($states as $state) {
-            $excluded[$this->machine->assertDeclaredState($state)] = true;
-        }
+        $excluded = $this->stateSet($states);
 
-        $result = [];
-        foreach ($this->repository->all() as $entity) {
-            $current = StateMachine::normalizeState(($this->stateOf)($entity));
-            if (!isset($excluded[$current])) {
-                $result[] = $entity;
-            }
-        }
-
-        return $result;
+        return $this->filterByState(static fn (string $state): bool => !isset($excluded[$state]));
     }
 
     /**
@@ -187,10 +146,34 @@ final readonly class StateRunner
      */
     public function active(): array
     {
+        return $this->filterByState(fn (string $state): bool => !$this->machine->isTerminal($state));
+    }
+
+    /**
+     * @param array<array-key, string|BackedEnum> $states
+     *
+     * @return array<string, true>
+     */
+    private function stateSet(array $states): array
+    {
+        $set = [];
+        foreach ($states as $state) {
+            $set[$this->machine->assertDeclaredState($state)] = true;
+        }
+
+        return $set;
+    }
+
+    /**
+     * @param callable(string): bool $include
+     *
+     * @return list<T>
+     */
+    private function filterByState(callable $include): array
+    {
         $result = [];
         foreach ($this->repository->all() as $entity) {
-            $current = StateMachine::normalizeState(($this->stateOf)($entity));
-            if (!$this->machine->isTerminal($current)) {
+            if ($include(StateMachine::normalizeState(($this->stateOf)($entity)))) {
                 $result[] = $entity;
             }
         }
@@ -250,16 +233,24 @@ final readonly class StateRunner
     }
 
     /**
-     * @param T                    $entity
+     * @param T|null               $entity
      * @param array<string, mixed> $context
      *
      * @return TransitionResult<T>
      */
     private function applyToEntity(
-        EntityInterface $entity,
+        ?EntityInterface $entity,
         string $transition,
         array $context,
+        string $notFoundMessage,
     ): TransitionResult {
+        if ($entity === null) {
+            /** @var TransitionResult<T> $missing */
+            $missing = TransitionResult::refused(TransitionCode::NotFound, $transition, $notFoundMessage);
+
+            return $missing;
+        }
+
         $current = ($this->stateOf)($entity);
         $evaluation = $this->machine->evaluate($current, $transition, $entity, $context);
         if (!$evaluation->ok || $evaluation->from === null || $evaluation->to === null) {
