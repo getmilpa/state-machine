@@ -2,6 +2,13 @@
 
 All notable changes to `milpa/state-machine` are documented in this file.
 
+## [0.2.0](https://github.com/getmilpa/state-machine/compare/v0.1.4...v0.2.0) (2026-12-22)
+
+
+### Features
+
+* **state:** resolve dynamic targets and save domain changes once ([#12](https://github.com/getmilpa/state-machine/issues/12)) ([e4ef119](https://github.com/getmilpa/state-machine/commit/e4ef11929bd40e9b03218bbb77f87da2b2e93957))
+
 ## [0.1.4](https://github.com/getmilpa/state-machine/compare/v0.1.3...v0.1.4) (2026-12-19)
 
 ### Bug Fixes
